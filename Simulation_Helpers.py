@@ -39,16 +39,6 @@ V_MIN = 1.0
 #Box Blocking Const.
 BOX_LOOK = 60.0 #from how far is the exit space checked
 
-#EMERGENCY VEHICLE CONST.
-EMERGENCY_SHARE = 0.05      #fraction of spawned cars that are EV
-EV_ALERT = 80.0         #m ahead of an EV where cars start pulling over
-EV_CRAWL_KMH = 10.0     #speed a car slows to when the EV reaches it
-EV_CAP_SLOPE = 0.5      #km/h of allowed speed per m of gap to the EV
-EV_JUNCTION_KMH = 30.0      #speed an EV takes through a red or yellow light
-PULL_SHIFT_M = 1.2      #sideways shift of a car pulling over
-EV_SHIFT_M = 0.8        #sidways shift of an EV while passing towards the centre line
-
-
 ROTATION_MATRICS = np.array([[0,-1],[1,0]]) #2D vector whcih roates any value by 90 degrees counterclockwise
 
 DEFAULT_LIMITS = {   # km/h, by OSM 'highway' tag
@@ -61,9 +51,9 @@ def resource_path(relative_path):
   return os.path.join(base_path, relative_path)
 
 def Make_Map(coordinates, radius):
-    # graph = ox.graph_from_point(coordinates, dist=radius, network_type='drive') # takes the center from the tuple and then takes a curcle of raduis 400m
+    graph = ox.graph_from_point(coordinates, dist=radius, network_type='drive') # takes the center from the tuple and then takes a curcle of raduis 400m
     
-    graph = ox.load_graphml(resource_path('MISC\\nyc_map.graphml')) #do avoid a crash in exe
+    # graph = ox.load_graphml(resource_path('MISC\\nyc_map.graphml')) #do avoid a crash in exe
     projectedGraph = ox.project_graph(graph) #converts the graph form latitide and longitude to XY coordiantes(needed for pygames)
     
     
@@ -248,7 +238,33 @@ def Initialize_Map(coordinates, radius, ActiveNodes, NodesforRoad):
             if arc is not None:
                 ARCS[uniqueID] = arc
 
-    '''NODES'''        
+    '''NODES'''   
+
+    rings_by_center = {}
+    for rID, arc in ARCS.items():
+        rings_by_center.setdefault(id(arc.center), []).append(rID)
+
+    for ring_road_ids in rings_by_center.values():
+        #collect all the nodes that are connected to the node
+        rings_nodes = set()
+        for rID in ring_road_ids:
+            rings_nodes.add(ActiveRoads[rID].StartNode)
+            rings_nodes.add(ActiveRoads[rID].EndNode)
+
+        #finds maximum number of lanes
+        max_connected_lanes = max(
+            ActiveRoads[conn_id].lanes
+            for node_id in rings_nodes
+            for conn_id in NodesforRoad[node_id]
+        )
+
+        target_lanes =max(2, max_connected_lanes)
+
+        for rID in ring_road_ids:
+            ring_road = ActiveRoads[rID]
+            ring_road.lanes = target_lanes
+            ring_road.cars_data = [[] for _ in range(target_lanes)]
+
 
     for nodeID, nodeData in projectedGraph.nodes(data=True):
         if nodeID in screen_nodes:
@@ -308,12 +324,8 @@ def SortInLanes(ActiveCarsNow):
 
 def FindLeader(car, lane, i, road):
     #in same road same lane
-    j = i - 1
-    if car.is_emergency:    #EV passes the pulle dover cars
-        while j >= 0 and lane[j].ev_gap is not None:
-            j -= 1
-
-    if j >= 0:
+    
+    if i > 0:
         lead = lane[j]
         gap = (lead.x - lead.length) - car.x
         return gap, lead.v
@@ -326,14 +338,10 @@ def FindLeader(car, lane, i, road):
     next_Road = ActiveRoads[next_id]
     next_Lane = entry_lane(car.next_turn, car.lane, int(next_Road.lanes))
     cars_There = next_Road.cars_data[next_Lane]
-    k = len(cars_There) - 1
-    if car.is_emergency:
-        while k >= 0 and cars_There[k].ev_gap is not None:
-            k -= 1
-    if k < 0:
+    if not cars_There:
         return None, 0.0
-
-    lead = cars_There[k]
+    
+    lead = cars_There[-1]
     gap = (road.lenght - car.x) + (lead.x - lead.length)
     return gap, lead.v
     
@@ -432,7 +440,6 @@ def simulation_step(cars, dt, t):
         for c in movers:
             if c.lane_cooldown == 0.0:
                 try_lane_change(c, road)
-    mark_pull_overs(cars)
     #deciding phase
     decisions = []
     for road in ActiveRoads.values():
@@ -451,7 +458,7 @@ def simulation_step(cars, dt, t):
                 if sig is not None and (per_gap is None or sig[0] < per_gap):
                     per_gap, per_leader_v = sig
 
-                decisions.append((carOBJ, carOBJ.compute_acceleration(approach_limit(carOBJ, road, t), per_gap, per_leader_v)))
+                decisions.append((carOBJ, carOBJ.compute_acceleration(approach_limit(carOBJ, road), per_gap, per_leader_v)))
 
     for car, a in decisions:
         prev_x = car.x
@@ -459,16 +466,9 @@ def simulation_step(cars, dt, t):
         road  = ActiveRoads[car.road_id]
         light = ActiveSignals.get(road.EndNode)
         stop = getattr(road, "stop_x", None)
-        if light and stop and prev_x < stop <= car.x and light.state(road.road_id, t) == "red" and not car.is_emergency:
+        if light and stop and prev_x < stop <= car.x and light.state(road.road_id, t) == "red":
             print("RED RUN", car.id, f"{car.v*3.6:.0f} km/h")
         car.update_route(ActiveRoads)
-
-    for c in cars:  #slides cars sidways in a third of a second
-        target = (DRIVE_SIDE * PULL_SHIFT_M if c.ev_gap is not None
-                    else -DRIVE_SIDE * EV_SHIFT_M if c.passing else 0.0)
-        c.side_shift += (target - c.side_shift) * min(1.0, 3.0 * dt)
-
-
     cars[:] = [c for c in cars if not c.finished] #removes any cars that is finished
 
 '''TRAFFIC SIGNALS'''
@@ -621,7 +621,6 @@ def spawner(router, ActiveRoads, AvailableLocations):
 
     destinationData = [ActiveRoads[destination].EndNode,destination, random.randint(6,round(ActiveRoads[destination].lenght))]
 
-    emergency = random.random() < EMERGENCY_SHARE
     spawn_car(
             router=router,
             cars=ActiveCarsNow,
@@ -632,20 +631,18 @@ def spawner(router, ActiveRoads, AvailableLocations):
             speed_kmh=30,
             dest_road=destinationData[1],
             dest_x=destinationData[2],
-            length=6.0 if emergency else 4.5,
-            rng= random.Random(),
-            emergency=emergency
+            length=4.5,
+            rng= random.Random()
             )
 
 def spawn_car(router, cars, car_id, road_id, x, lane, speed_kmh,
-                dest_road, dest_x, length, rng, emergency=False):
+                dest_road, dest_x, length, rng):
     pref = rng.randint(0, 1)
     route = router.route(road_id, dest_road, pref)
     if route is None:
         return None
     car = Car(car_id, length, route, rng=rng, lane=lane, start_x=x,
-                start_speed_kmh=speed_kmh, dest_road=dest_road, dest_x=dest_x,
-                emergency=emergency)
+                start_speed_kmh=speed_kmh, dest_road=dest_road, dest_x=dest_x)
     cars.append(car)
     return car
 
