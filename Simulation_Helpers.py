@@ -326,7 +326,7 @@ def FindLeader(car, lane, i, road):
     #in same road same lane
     
     if i > 0:
-        lead = lane[j]
+        lead = lane[i - 1]
         gap = (lead.x - lead.length) - car.x
         return gap, lead.v
 
@@ -472,11 +472,7 @@ def simulation_step(cars, dt, t):
     cars[:] = [c for c in cars if not c.finished] #removes any cars that is finished
 
 '''TRAFFIC SIGNALS'''
-def signal_leader(car, road, t):
-    #EV follow no signals
-    if car.is_emergency:
-        return None
-    
+def signal_leader(car, road, t):  
     light = ActiveSignals.get(road.EndNode)
     if light is None:
         return None #checks for light at end, if no light then dosnt stop
@@ -493,11 +489,6 @@ def signal_leader(car, road, t):
 
 def yield_leader(car, road, t):
     #this is for the giveway line at roundabout entry, acts like a red light if roundabout is busy
-    
-    #EV follow no signals
-    if car.is_emergency:
-        return None
-        
     feeders = YIELD_MAP.get(road.road_id)
     if not feeders:
         return None
@@ -533,19 +524,9 @@ def limit_for(car, road):
         limit = min(limit, 3.6 + math.sqrt(car.profile.a_lat * road.curve_radius))
     return limit
 
-def approach_limit(car, road, t):
+def approach_limit(car, road):
     #speed form which car can still slow down comfortably
-    limit = limit_for(car, road)
-
-    if car.ev_gap is not None:      #ev coming from behind so slows down smoothly
-        limit = min(limit, EV_CRAWL_KMH + EV_CAP_SLOPE * car.ev_gap)
-
-    if car.is_emergency:
-        light = ActiveSignals.get(road.EndNode)
-        if light is not None and light.state(road.road_id, t) != 'green':
-            d = max(0.0, road.stop_x - car.x)
-            limit = min(limit, 3.6 * math.sqrt((EV_JUNCTION_KMH / 3.6) ** 2 + 2 * car.profile.b * d))
-    
+    limit = limit_for(car, road)    
     nextID = car.next_road_id
     if nextID is None:
         return limit
@@ -557,11 +538,6 @@ def approach_limit(car, road, t):
 
 def box_leader(car, road, t):
     #stop at the stop line if there is o room the next road
-    
-    #EV follow no giveway lines
-    if car.is_emergency:
-        return None
-        
     if road.is_ring:
         return None
     NextID = car.next_road_id
@@ -664,34 +640,3 @@ def turn_urgency(car, road):
     urgency = 1.0 - (distance_to_turn / car.profile.turn_zone)
     #as car gets closer inside TURN_ZONE, urgency rises
     return urgency
-
-
-'''FOR EMERGENCY CARS'''
-def _mark(car, gap):
-    # marks the cars which need to make way
-    if not car.is_emergency:
-        gap1 = max(gap, 0.0)
-        car.ev_gap = gap1 if car.ev_gap is None else min(car.ev_gap, gap1)
-
-def mark_pull_overs(cars):
-    #cars ahead of an EV
-    for c in cars:
-        c.ev_gap = None
-    for road in ActiveRoads.values():
-        for lane in road.cars_data:
-            for i, ev in enumerate(lane):
-                if not ev.is_emergency:
-                    continue
-                for ahead in lane[:i]:
-                    g = (ahead.x - ahead.length) - ev.x
-                    if g <= EV_ALERT:
-                        _mark(ahead, g)
-
-                nextID = ev.next_road_id
-                if nextID is not None and road.lenght - ev.x < EV_ALERT:
-                    nextRD = ActiveRoads[nextID]
-                    for ahead in nextRD.cars_data[entry_lane(ev.next_turn, ev.lane, int(nextRD.lanes))]:
-                        g = (road.lenght - ev.x) + (ahead.x - ahead.length)
-                        if g <= EV_ALERT:
-                            _mark(ahead, g)
-
