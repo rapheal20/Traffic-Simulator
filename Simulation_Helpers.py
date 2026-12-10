@@ -426,7 +426,7 @@ def try_lane_change(car, road):
         car.lane_cooldown = 0.3 * profile.lane_cooldown if (best_progress > 0 and urg > 0) else profile.lane_cooldown
         car.history.clear()
 
-def simulation_step(cars, dt, t):
+def simulation_step(cars, dt, t, metrics=None):
     # t = current simulation time in sec
     SortInLanes(ActiveCarsNow)
 
@@ -469,7 +469,10 @@ def simulation_step(cars, dt, t):
         if light and stop and prev_x < stop <= car.x and light.state(road.road_id, t) == "red":
             print("RED RUN", car.id, f"{car.v*3.6:.0f} km/h")
         car.update_route(ActiveRoads)
+    if metrics is not None:
+        metrics.update(cars, dt, t)
     cars[:] = [c for c in cars if not c.finished] #removes any cars that is finished
+
 
 '''TRAFFIC SIGNALS'''
 def signal_leader(car, road, t):  
@@ -620,7 +623,7 @@ def spawn_car(router, cars, car_id, road_id, x, lane, speed_kmh,
     car = Car(car_id, length, route, rng=rng, lane=lane, start_x=x,
                 start_speed_kmh=speed_kmh, dest_road=dest_road, dest_x=dest_x)
     cars.append(car)
-    return car
+    return car is not None  
 
 def turn_urgency(car, road):
     #gives a score form 0.0 to 1.0, whowing how urgenty a car needs to merge into a turn lane
@@ -640,3 +643,20 @@ def turn_urgency(car, road):
     urgency = 1.0 - (distance_to_turn / car.profile.turn_zone)
     #as car gets closer inside TURN_ZONE, urgency rises
     return urgency
+
+def poisson(lam):
+    '''Number of arrivals in one step using knuths methord'''
+    
+    #calulating stopping threshold, k is event counter, running product is p 
+    limit, k, p = math.exp(-lam), 0, 1.0
+    while True:
+        p *= random.random()
+        if p <= limit:
+            return k    #number of vehicles rriving this tick
+        k += 1
+
+def spawn_arrivals(router, locations, dt, rate_vph, metrics=None):
+    '''possion arrivals at rate_vph vehicles per hr, spread over all spawn road'''
+
+    expected_arrivals_this_step = rate_vph * dt / 3600.0
+    
