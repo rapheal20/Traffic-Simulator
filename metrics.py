@@ -204,4 +204,158 @@ class Metrics:
 
         return min(1.5, ratio)  #cap it, so aggressive drivers dont skew the limit
 
-    
+    def summary(self):
+        completed_trips = self.done
+        n = len(completed_trips)
+        measured_hours = self.measured / 3600.0
+
+        # Initialization of nase dict
+        out = {
+            'measured_s' : round(self.measured),        #total simulated time
+            'arrivals' : self.arrived,                  #total spawn attemps
+            'blocked_arrivals' : self.blocked,          #failed attempts
+            'completed' : n                             #number of vehicles that reached destinaton after warmup
+        }
+
+        #calc mean speed across all cars
+        if self.v_time > 0:
+            avg_speed_ms = self.v_dist/self.v_time
+            out['mean_speed_kmh'] = avg_speed_ms * 3.6
+        else:
+            out['mean_speed_kmh'] = 0.0
+
+        #calc vehicles per hr completing thier trips(throughput)
+        if measured_hours > 0:
+            out['throughput_vph'] = n / measured_hours
+        else:
+            out['throughput_vph'] = 0.0
+
+        #check if atleast one trip is finoished, trip level aggressiveness
+        if n > 0:
+            travel_times = []
+            total_travel = 0.0
+            total_free_flow = 0.0
+            total_delay = 0.0
+            total_stops = 0
+            total_stopped_time = 0.0
+
+            for trip in completed_trips:
+                travel_times.append(trip['travel'])
+                total_travel += trip['travel']
+                total_free_flow += trip['free_flow']
+                total_delay += trip['delay']
+                total_stops += trip['stops']
+                total_stopped_time += trip['stopped']
+
+            #finding 95th percentile ie worst case trip duration
+            travel_times.sort()
+            p95_index = min(n-1, int(0.95 * n))
+
+            out['mean_travel_s'] = total_travel / n                                     #avg. total trip duration
+            out['p95_travel_s'] = travel_times[p95_index]                               #worst case delay
+            out['mean_delays_s'] = total_delay / n                                      #avg time lost per trip compared to freeflow
+            out['travel_time_index'] = total_travel / total_free_flow                   #ratio of actual time to freeflow
+            out['stops_per_trip'] = total_stops / n                                     #avg stops per trip
+            out['pct_time_stopped'] = 100.0 * (total_stopped_time / total_travel)       #percentage of trip time spent stationary
+        return out
+
+    def worst_time(self, k=5):
+        '''Roads with lowest relative spped to their limit'''
+        rows = []
+
+        for road_id, stats in self.road_stats.items():
+            vehicle_seconds = stats[0]
+            vehicle_meters = stats[1]
+            stopped_seconds = stats[2]
+            peak_stopped_cars = stats[3]
+
+            #skip roads with less then 30 cars
+            if vehicle_seconds < 30:
+                continue
+
+            mean_speed_ms = vehicle_meters / vehicle_seconds #roads mean speed
+            road = self.road[road_id]
+            speed_limit_ms = max(road.speed_limit / 3.6, 1.0)
+
+            speed_ratio = mean_speed_ms / speed_limit_ms #congestion ratio(1=freeflow)
+            rows.append((speed_ratio, road_id, peak_stopped_cars))  #speed ratio 1st to sort it
+
+            rows.sort()
+        return rows[:k]     #give top k bottlenecks
+
+    def save_csv(self, prefix):
+        #column headers
+        if len(self.series) > 0:
+            first_series_row = self.series[0]
+            self.series_headers = list(first_series_row.keys())
+        else:
+            self.series_headers = ['t']
+
+        #write al network snapshots to csv file
+        series_filename = f"{prefix}_series.csv"
+        with open(series_filename, 'w', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=self.series_headers)
+            writer.writeheader()
+            for row in self.series:
+                writer.writerow(row)
+        
+        #column headers for completed trips
+        if len(self.done) > 0:
+            first_trip_row = self.done[0]
+            trip_headers = list(first_trip_row.keys())
+        else:
+            trip_headers = ['travel']
+
+        #enter completed trip metrics
+        trip_filename = f"{prefix}_trips.csv"
+        with open(trip_filename, 'w', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=trip_headers)
+            writer.writeheader()
+            for trip in self.done:
+                writer.writerow(trip)
+
+    def mean_ci(values):
+        '''calculates the sample mena and 95% confedence interval(tell the range of true avg.)'''
+        n = len(values)
+
+        #compute sample mean
+        total = 0.0
+        for v in values:
+            total += v
+        mean_val = total / n        #finds mean
+
+        #needs 2 runs to compute stats
+        if n < 2:
+            return mean_val, float('nan')
+
+        # compute sample variance and std derivation(using Bessels correction)
+        squared_diffs = 0.0
+        for v in values:
+            diff = v - mean_val
+            squared_diffs += diff * diff
+
+            degrees_of_freedom = n -1
+            variance = squared_diffs / degrees_of_freedom
+            std_dev = math.sqrt(variance)
+
+            #critical 95% value for given freedom using t-distribution
+            if degrees_of_freedom in _T95:
+                t_critical = _T95[degrees_of_freedom]
+            else:
+                #smallest dgree of freedom
+                matching_keys = []
+                for k in _T95:
+                    if k >= degrees_of_freedom:
+                        matching_keys.append(k)
+
+                if len(matching_keys) > 0:
+                    closest_df = min(matching_keys)
+                else:
+                    closest_df = 30
+
+                t_critical = _T95[closest_df]
+
+            standard_error = std_dev / math.sqrt(n)
+            half_width = t_critical * standard_error
+
+            return mean_val, half_width
