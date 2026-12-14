@@ -1,14 +1,21 @@
 import pygame
 import numpy as np
+import random
 
 from Simulation_Helpers import *
+from metrics import Metrics
+from ui import draw_panel, heat_color
 from Active_Lists.ActiveList import ActiveNodes, NodesforRoad, ActiveRoads, ActiveCarsNow, ActiveSignals
 from Object_Classes.Router import Router
 from Object_Classes.turn import build_turn_table
 from Object_Classes.roundabouts import ring_pose, ring_points, ARCS
 
+DEMAND_VPH = 10000   #arrivals per hr
+WARMUP_S = 120.0    #ignored start
+SEED = 1    
+
 #SCREEN CONSTANTS
-SCREEN_HEIGHT = 1000
+SCREEN_HEIGHT = 900
 SCREEN_WIDTH = 1366
 BG_COLOR = (227, 227, 227)     # Dark gray background
 GRID_COLOR = (182, 182, 182)    #light gray
@@ -41,6 +48,12 @@ print(f"Total Nodes: {len(ActiveNodes)}")
 print("Roundabouts found:", len({id(a.center) for a in ARCS.values()}))
 router = Router(ActiveRoads)
 build_turn_table(ActiveRoads)
+random.seed(SEED)
+metrics = Metrics(ActiveRoads, warmup=WARMUP_S)
+font = pygame.font.SysFont(None, 18)
+show_heat = False
+paused = False
+
 
 # sys.exit()
 sim_time = 0.0
@@ -141,17 +154,31 @@ while running:
             #camera_X is the offset
             #the subtraction is for the pan and then division factors in the zoom
 
-    #Initializing cars
-    while len(ActiveCarsNow) != 100:
-        spawner(router, ActiveRoads, AvailableLocations)
+        elif event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_h:
+                show_heat = not show_heat
+            elif event.key == pygame.K_p:
+                paused = not paused
+            elif event.key == pygame.K_RIGHTBRACKET:
+                SIM_SPEED = min(20.0, SIM_SPEED * 2)
+            elif event.key == pygame.K_LEFTBRACKET:
+                SIM_SPEED = max(0.5, SIM_SPEED / 2)
+            elif event.key == pygame.K_s:
+                metrics.save_csv("run")
+                print(metrics.summary())
+                print("Worst roads (speed/limit, id, peak stopped): ", metrics.worst_roads(5))
 
-    frame_time = clock.tick(60) / 1000.0
-    accumulator += min(frame_time, 0.25) * SIM_SPEED
+    frame_time = clock.tick(60)/1000
+    if not paused:
+        accumulator += min(frame_time, 0.25) * SIM_SPEED
     while accumulator >= DT:
-        
-        simulation_step(ActiveCarsNow, DT, sim_time)
+        spawn_arrivals(router, AvailableLocations, DT, DEMAND_VPH, metrics)
+        simulation_step(ActiveCarsNow, DT, sim_time, metrics)
         sim_time += DT
         accumulator -= DT
+
+
+    #Initializing cars
 
     def drawGrid():
         current_Cell_Size = CELL_SIZE * zoom_scale
@@ -219,7 +246,8 @@ while running:
 
             PolygonCords = [tuple(Corner1), tuple(Corner2), tuple(Corner3), tuple(Corner4)]
 
-            pygame.draw.polygon(surface=screen, color=(25,25,25), points=PolygonCords)
+            road_colour = heat_color(metrics.road_speed_ratio(roadID)) if show_heat else (25,25,25)
+            pygame.draw.polygon(surface=screen, color=road_colour, points=PolygonCords)
 
             if not roadData.oneway:
                 c1 = trimmedP1 - normal * shift_px
@@ -341,6 +369,9 @@ while running:
             colour = (240, 190,0)
         pygame.draw.polygon(surface=screen, color=colour, points=screenCorners)
 
+    draw_panel(screen, font, metrics, sim_time,
+               extra_lines=[f"demand {DEMAND_VPH} veh/h   speed x{SIM_SPEED:g}",
+                            f"[H] heatmap {'on' if show_heat else 'off'}  [P] pause  [S] save  [ / ] speed"])
     #updates the display
     pygame.display.flip()
 

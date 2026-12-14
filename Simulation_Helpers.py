@@ -659,4 +659,9 @@ def spawn_arrivals(router, locations, dt, rate_vph, metrics=None):
     '''possion arrivals at rate_vph vehicles per hr, spread over all spawn road'''
 
     expected_arrivals_this_step = rate_vph * dt / 3600.0
+    num_arrivals = poisson(expected_arrivals_this_step) #sample a random integer from poisson distribution
+    for _ in range(num_arrivals):
+        ok = spawner(router, ActiveRoads, locations)
+        if metrics is not None:
+            metrics.on_arrival(bool(ok))
     

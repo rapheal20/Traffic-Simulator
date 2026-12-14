@@ -32,7 +32,7 @@ def draw_panel(screen, font, metrics, sim_time, extra_lines=()):
     panel = pygame.Surface((w, h), pygame.SRCALPHA) #SRCALPHA for aplha transparency
     panel.fill(PANEL_BG)
     for k, (text, colour) in enumerate(rows):
-        panel.blit(font.rnder(text, True, colour), (10, 8 + k * line_h))
+        panel.blit(font.render(text, True, colour), (10, 8 + k * line_h))
 
     #mini chart/mean speed over last 60 samples
     pts = [p['speed_kmh'] for p in metrics.series[-60::]]
@@ -42,7 +42,7 @@ def draw_panel(screen, font, metrics, sim_time, extra_lines=()):
         hi = max(max(pts), 1.0)
         xy = [(10 + (w- 20) * i/59, top + 68 -64 * v / hi) for i, v in enumerate(pts)]
         pygame.draw.lines(panel, (90, 200, 255), False, xy, 2)
-    panel.blit(font.ender("mean speed, last 5 min", True, MUTED), (14, top +4))
+    panel.blit(font.render("mean speed, last 5 min", True, MUTED), (14, top +4))
     screen.blit(panel, (10, 10))
 
     

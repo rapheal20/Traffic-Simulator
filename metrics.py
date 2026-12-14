@@ -259,7 +259,7 @@ class Metrics:
             out['pct_time_stopped'] = 100.0 * (total_stopped_time / total_travel)       #percentage of trip time spent stationary
         return out
 
-    def worst_time(self, k=5):
+    def worst_roads(self, k=5):
         '''Roads with lowest relative spped to their limit'''
         rows = []
 
@@ -274,7 +274,7 @@ class Metrics:
                 continue
 
             mean_speed_ms = vehicle_meters / vehicle_seconds #roads mean speed
-            road = self.road[road_id]
+            road = self.roads[road_id]
             speed_limit_ms = max(road.speed_limit / 3.6, 1.0)
 
             speed_ratio = mean_speed_ms / speed_limit_ms #congestion ratio(1=freeflow)
